@@ -1,0 +1,9 @@
+# Large, regenerable dump of the starblast client bundle
+# (recreate with: python extract_starblast_js.py)
+starblast_dump/
+
+# Backup written by derive_mangled.py
+*.bak
+
+# OS / editor cruft
+.DS_Store

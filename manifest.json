@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Starblast Combat Logger",
+  "version": "0.1.0",
+  "description": "Reads live starblast.io game state and logs position, velocity, and weapon projectile speed/damage for you and every enemy ship.",
+  "permissions": [
+    "storage",
+    "downloads",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "*://starblast.io/*",
+    "*://*.starblast.io/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Export starblast combat log"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://starblast.io/*",
+        "*://*.starblast.io/*"
+      ],
+      "js": [
+        "mangled.js",
+        "inject.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://starblast.io/*",
+        "*://*.starblast.io/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

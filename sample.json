@@ -1,0 +1,88 @@
+{
+  "ts": 1751558400000,
+  "url": "https://starblast.io/",
+  "self": {
+    "id": 12,
+    "name": "You",
+    "x": 4021.55,
+    "y": 3980.12,
+    "vx": 1.83,
+    "vy": -0.42,
+    "angle": 1.5708,
+    "alive": true,
+    "hue": 240,
+    "shipType": 601,
+    "shipName": "Advanced-Fighter",
+    "shipLevel": 6,
+    "weapons": [
+      {
+        "damage": 132.4,
+        "speed": 228.0,
+        "damageRange": [90, 150],
+        "speedRange": [180, 240],
+        "bullets": 1,
+        "rate": 1,
+        "source": "live"
+      }
+    ],
+    "secondaryWeapons": [
+      { "name": "Torpedo", "type": "rocket", "speed": 140, "damage": 500, "damageArea": 35, "ammo": 1 }
+    ]
+  },
+  "enemies": [
+    {
+      "id": 47,
+      "name": "TheyCallMeGalaxy",
+      "x": 4102.9,
+      "y": 3888.4,
+      "vx": -2.1,
+      "vy": 0.8,
+      "angle": -0.7853,
+      "alive": true,
+      "hue": 0,
+      "shipType": 701,
+      "shipName": "Odyssey",
+      "shipLevel": 7,
+      "weapons": [
+        {
+          "damage": 250,
+          "speed": 105,
+          "damageRange": [250, 250],
+          "speedRange": [105, 105],
+          "bullets": 1,
+          "rate": 1,
+          "source": "live"
+        }
+      ]
+    },
+    {
+      "id": 63,
+      "name": "customshipuser",
+      "x": 3900.0,
+      "y": 4200.0,
+      "vx": 0.0,
+      "vy": 0.0,
+      "angle": 0,
+      "alive": true,
+      "hue": 120,
+      "shipType": 9001,
+      "shipName": "MegaCannon (custom)",
+      "shipLevel": 5,
+      "weapons": [
+        {
+          "damage": 250,
+          "speed": 230,
+          "damageRange": [100, 400],
+          "speedRange": [200, 260],
+          "bullets": 7,
+          "rate": 2,
+          "source": "live"
+        }
+      ]
+    }
+  ],
+  "projectiles": [
+    { "ownerId": 12, "kind": "laser", "name": "laser", "x": 4030.1, "y": 3975.0, "vx": 220.0, "vy": -12.0, "speed": 228.0, "damage": 132 },
+    { "ownerId": 47, "kind": "projectile", "name": "Missiles", "x": 4090.0, "y": 3900.0, "vx": -140.0, "vy": 20.0, "speed": 160, "damage": 150 }
+  ]
+}
