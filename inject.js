@@ -100,6 +100,24 @@
     return null;
   }
 
+  // A ship is a teammate if, in a team mode (mode.friendly_colors set), it
+  // shares the local player's team colour. starblast encodes team by hue;
+  // enemies — including anonymous-mode ships, which are hue-shifted by 180° —
+  // never match the local hue. In non-team modes (FFA/survival) nobody is a
+  // teammate, so we don't filter (distinct hues there could be real targets).
+  function isTeammate(status, selfStatus, game) {
+    try {
+      if (!status || !selfStatus) return false;
+      if (!Number.isFinite(status.hue) || !Number.isFinite(selfStatus.hue)) return false;
+      const mode = game && game.mode;
+      if (!mode) return false;
+      const opt = mode.options && mode.options.friendly_colors;
+      const fc = opt != null ? opt : mode.friendly_colors;
+      if (!fc) return false; // not a team mode -> no teammates
+      return Math.abs(status.hue - selfStatus.hue) < 2;
+    } catch { return false; }
+  }
+
   // ---- Readers ------------------------------------------------------------
 
   const r2 = (n) => (typeof n === 'number' && isFinite(n) ? Number(n.toFixed(2)) : null);
@@ -286,6 +304,7 @@
         if (!looksLikeStatus(status)) continue;
         const id = Number.isFinite(status.id) ? status.id : Number(key);
         if (selfId != null && id === selfId) continue;
+        if (isTeammate(status, selfStatus, game)) continue;
 
         // Trustworthiness gate: only keep ships the server has actually updated
         // recently. A large `frame - lastUpdate` means we haven't heard from
@@ -341,8 +360,8 @@
         get game() { return getGame(world); },
         get freshFrames() { return FRESH_FRAMES; },
         set freshFrames(n) { if (Number.isFinite(n) && n > 0) FRESH_FRAMES = n; },
-        get muzzleSpeed() { return measuredBulletSpeed || MUZZLE_SPEED; },
-        set muzzleSpeed(n) { if (Number.isFinite(n) && n > 0) { MUZZLE_SPEED = n; measuredBulletSpeed = n; } },
+        get laserSpeed() { return lastLaserSpeed; },
+        get muzzleSpeed() { return lastLaserSpeed / 120; },
         get calibrate() { return AIM_CALIBRATE; },
         set calibrate(v) { AIM_CALIBRATE = !!v; },
         cam: CAM
@@ -551,20 +570,45 @@
 
   const num = (v) => (typeof v === 'number' && isFinite(v) ? v : 0);
 
-  // The laser's directional muzzle speed is ~0.83 world-units/tick and (as the
-  // calibration proved across ships with rawSpeed 100 and 160) is INDEPENDENT
-  // of the ship's laser-speed field — it only feeds trail/lifetime. We measure
-  // the real value from our own fired lasers and use it directly; this constant
-  // is only the fallback before the first shot. Tunable via __sblog.muzzleSpeed.
-  let MUZZLE_SPEED = 0.83;
-  let measuredBulletSpeed = null;
-  // Damage-weighted exponential average of measured muzzle speeds: each shot
-  // contributes in proportion to its damage (higher-damage bullets count more),
-  // and old data decays by SPEED_DECAY per shot so it still adapts.
-  let speedAccum = 0, weightAccum = 0;
-  const SPEED_DECAY = 0.9;
-  function myBulletSpeed() {
-    return (measuredBulletSpeed && measuredBulletSpeed > 0) ? measuredBulletSpeed : MUZZLE_SPEED;
+  // TRUE bullet model, confirmed in the client (laser particle renderer sets
+  // `speedratio = t.speed / 100`, line ~2771). The bullet travels
+  //   D(t_sec) = speed * (1 - e^(-0.5*t_sec))          [world units]
+  // so its muzzle speed is speed/120 u/tick and it decelerates, capping at a
+  // ~63-unit range. `speed` is the laser's own per-bullet speed — it rises with
+  // the bullet-speed upgrade — read live from me.instance.lasers[i].speed
+  // (highest-damage laser). Time to close a directional gap G:
+  //   t_ticks = -120 * ln(1 - G/speed).
+  let lastLaserSpeed = 100; // for display / __sblog
+  // Damage-weighted average of the ship's laser speeds: each laser contributes
+  // in proportion to its total damage (per-bullet damage x bullet count), so
+  // higher-damage guns dominate. Single-laser ships just get that laser's speed.
+  function myLaserSpeed(me) {
+    try {
+      const lasers = me && me.instance && me.instance.lasers;
+      if (Array.isArray(lasers) && lasers.length) {
+        let sw = 0, ssp = 0;
+        for (const l of lasers) {
+          if (!l || typeof l.speed !== 'number' || l.speed <= 0) continue;
+          const def = l.type || {};
+          const w = Math.max(0.001, num(l.damage) * (num(def.number) || 1));
+          sw += w;
+          ssp += w * l.speed;
+        }
+        if (sw > 0) { lastLaserSpeed = ssp / sw; return lastLaserSpeed; }
+      }
+    } catch {}
+    return 100;
+  }
+  // Directional muzzle speed (world units/tick) for display.
+  function myMuzzleSpeed(me) { return myLaserSpeed(me) / 120; }
+  // Max travel before the bullet dies (server kills it at l11O1 ~ 63 units for
+  // speed>=100; for slower lasers it dies at 120 frames = 0.632*speed units).
+  function maxLaserRange(speed) { return speed >= 100 ? 63 : 0.632 * speed; }
+  // Ticks for a bullet of this speed to close a directional gap G (null = OOR).
+  function laserTimeToHit(G, speed) {
+    if (G <= 0) return 0;
+    if (G >= maxLaserRange(speed) || G >= speed) return null;
+    return -120 * Math.log(1 - G / speed);
   }
 
   // Find the laser's position-over-time method (mangled `l0l0I`): it takes
@@ -608,37 +652,32 @@
       if (!Number.isFinite(frame)) return;
       const myId = meSt.id;
       const svx = num(meSt[E_VX]), svy = num(meSt[E_VY]);
-      const expected = myBulletSpeed();
+      const myMuz = myMuzzleSpeed(me); // derived muzzle speed for my ship
       for (const l of lasers) {
         if (!l || l.shipid !== myId) continue;
         const lid = l.id;
         if (lid == null || loggedLaserIds.has(lid)) continue;
         loggedLaserIds.add(lid);
+        if (!AIM_CALIBRATE) continue;
 
+        // TRUE model: the particle renderer uses speedratio = t.speed/100, so
+        // muzzle = t.speed/120. Also sample the l0l0I sprite (the uniform ~0.83)
+        // for contrast — verify t.speed / muzzle rise with the speed upgrade
+        // while the sprite stays put.
         const raw = num(l.speed);
+        const muzzle = raw / 120;
+        let sprite = null;
         const m = findLaserPosMethod(l, frame);
-        if (!m) { console.log(`[sblog aim] laser#${lid} rawSpeed=${raw} (no pos method found)`); continue; }
-        const p0 = { x: 0, y: 0 }, p1 = { x: 0, y: 0 };
-        l[m](frame, p0);
-        l[m](frame + 1, p1);
-        const vx = p1.x - p0.x, vy = p1.y - p0.y;      // world velocity / tick
-        const velMag = Math.hypot(vx, vy);              // includes inherited
-        const dirMag = Math.hypot(vx - svx, vy - svy);  // directional (muzzle) speed
-
-        // Drive the aim off the measured muzzle speed (real, ship-agnostic),
-        // weighting each measurement by the bullet's damage.
-        if (dirMag > 0.05) {
-          const w = Math.max(0.001, num(l.damage));
-          speedAccum = speedAccum * SPEED_DECAY + w * dirMag;
-          weightAccum = weightAccum * SPEED_DECAY + w;
-          if (weightAccum > 0) measuredBulletSpeed = speedAccum / weightAccum;
+        if (m) {
+          const p0 = { x: 0, y: 0 }, p1 = { x: 0, y: 0 };
+          l[m](frame, p0); l[m](frame + 1, p1);
+          sprite = Math.hypot((p1.x - p0.x) - svx, (p1.y - p0.y) - svy);
         }
-
-        if (AIM_CALIBRATE) console.log(
-          `[sblog aim] laser#${lid} dmg=${num(l.damage)} rawSpeed=${raw.toFixed(2)} | ` +
-          `real |vel|=${velMag.toFixed(4)} real dir=${dirMag.toFixed(4)} u/tick | ` +
-          `expected=${expected.toFixed(4)} | real/expected=${expected > 0 ? (dirMag / expected).toFixed(3) : 'NaN'} | ` +
-          `trueFactor(dir/raw)=${raw > 0 ? (dirMag / raw).toFixed(6) : 'NaN'}`
+        console.log(
+          `[sblog TRUE] laser#${lid} dmg=${num(l.damage)} | t.speed=${raw.toFixed(1)} ` +
+          `=> muzzle=${muzzle.toFixed(4)} u/tick (speedratio=${(raw / 100).toFixed(3)}) | ` +
+          `range≈${maxLaserRange(raw).toFixed(0)}u | ship.instance muzzle=${myMuz.toFixed(4)} | ` +
+          `sprite(l0l0I)=${sprite != null ? sprite.toFixed(4) : 'n/a'}`
         );
       }
       if (loggedLaserIds.size > 1000) loggedLaserIds.clear();
@@ -675,7 +714,7 @@
   // the ship by dispatching a synthetic mouse move at the aim point (the game
   // aims toward the cursor's world position).
   function aimAtIntercept(me, meSt, enSt, P, rect, canvas, size) {
-    const bs = myBulletSpeed();
+    const speed = myLaserSpeed(me);
     // Bullets leave from the damage-weighted mount, `foff` units forward of the
     // ship centre (roughly toward the target), so the gap the laser must close
     // is (ship-to-target distance - foff).
@@ -685,13 +724,16 @@
     const enX = wrapNear(enSt.x, myX, size), enY = wrapNear(enSt.y, myY, size);
     const enVx = num(enSt[E_VX]), enVy = num(enSt[E_VY]);
 
-    // 3-round intercept, constant-velocity laser (dir*speed + shipVel).
+    // 3-round intercept using the real decelerating laser trajectory
+    // D(t) = speed*(1 - e^(-0.5*t_sec)); both ships extrapolated (inheritance).
     let t = 0;
     for (let i = 0; i < 3; i++) {
       const mxE = myX + myVx * t, myE = myY + myVy * t;
       const exE = enX + enVx * t, eyE = enY + enVy * t;
-      const d = Math.hypot(exE - mxE, eyE - myE);
-      t = bs > 0 ? Math.max(0, d - foff) / bs : 0;
+      const G = Math.hypot(exE - mxE, eyE - myE) - foff;
+      const tt = laserTimeToHit(G, speed);
+      if (tt == null) break; // out of range: keep last t (best effort)
+      t = tt;
     }
     const mxF = myX + myVx * t, myF = myY + myVy * t;
     const exF = enX + enVx * t, eyF = enY + enVy * t;
@@ -869,6 +911,7 @@
       const id = Number.isFinite(st.id) ? st.id : Number(key);
       if (selfId != null && id === selfId) continue;
       if (st.alive === false) continue;
+      if (isTeammate(st, meSt, game)) continue;
 
       // Same trustworthiness gate as the logger: skip stale ghosts.
       const last = st[ST_LASTUPDATE];
@@ -925,6 +968,20 @@
       ctx.arc(e.c.x, e.c.y, e.rad, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    }
+
+    // True muzzle bullet speed (u/tick), printed just above your ship.
+    if (meP.vis) {
+      const label = myMuzzleSpeed(me).toFixed(3);
+      const ly = meP.y - 16;
+      ctx.font = '12px Menlo,Consolas,monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+      ctx.strokeText(label, meP.x, ly);
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.fillText(label, meP.x, ly);
     }
   }
 
